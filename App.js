@@ -149,7 +149,6 @@ const Stat = ({ label, value, color, count }) => (
     </Text>
   </View>
 );
-
 /* ---------- main app ---------- */
 
 export default function App() {
@@ -563,4 +562,317 @@ export default function App() {
             ...(worksheet[`I${rowNumber}`] || {}),
             t: "str",
             v: paymentStatus,
-            f: `IF(H${rowNumber}<=0,"Paid",IF(G${rowNumber}<=0,"Unpaid",
+            f: `IF(H${rowNumber}<=0,"Paid",IF(G${rowNumber}<=0,"Unpaid","Partially Paid"))`,
+            s: {
+              ...dataStyle,
+              font: { name: "Arial", sz: 10, bold: true, color: { rgb: statusColor } },
+              alignment: { horizontal: "center", vertical: "center" }
+            }
+          };
+        }
+
+        const totals = monthRecords.reduce((result, record) => {
+          result.shortage += numberValue(record.shortage);
+          result.paid += numberValue(record.paid);
+          result.remaining += numberValue(record.shortage) - numberValue(record.paid);
+          return result;
+        }, { shortage: 0, paid: 0, remaining: 0 });
+        const countStatus = (s) => monthRecords.filter(record =>
+          getCaseStatus(numberValue(record.shortage), numberValue(record.paid)) === s).length;
+
+        worksheet["M2"] = { t: "s", v: "MONTH SUMMARY", s: titleStyle };
+        worksheet["N2"] = { t: "s", v: "2027", s: titleStyle };
+        const summary = [
+          ["Total Shortage", totals.shortage, `SUM(F4:F${formulaLastRow})`, "#,##0.00"],
+          ["Total Paid", totals.paid, `SUM(G4:G${formulaLastRow})`, "#,##0.00"],
+          ["Remaining", totals.remaining, `SUM(H4:H${formulaLastRow})`, "#,##0.00"],
+          ["Recovery %", totals.shortage > 0 ? totals.paid / totals.shortage : 0, "IF(N3=0,0,N4/N3)", "0.00%"],
+          ["Paid Cases", countStatus("Paid"), `COUNTIF(I4:I${formulaLastRow},"Paid")`, "0"],
+          ["Partial Cases", countStatus("Partially Paid"), `COUNTIF(I4:I${formulaLastRow},"Partially Paid")`, "0"],
+          ["Unpaid Cases", countStatus("Unpaid"), `COUNTIF(I4:I${formulaLastRow},"Unpaid")`, "0"]
+        ];
+        summary.forEach((item, index) => {
+          const rowNumber = index + 3;
+          worksheet[`M${rowNumber}`] = {
+            t: "s",
+            v: item[0],
+            s: {
+              font: { name: "Arial", sz: 10, bold: true, color: { rgb: navy } },
+              fill: { patternType: "solid", fgColor: { rgb: paleBlue } },
+              alignment: { vertical: "center" },
+              border
+            }
+          };
+          worksheet[`N${rowNumber}`] = {
+            t: "n",
+            v: item[1],
+            f: item[2],
+            z: item[3],
+            s: { ...moneyStyle, font: { name: "Arial", sz: 10, bold: true, color: { rgb: navy } } }
+          };
+        });
+
+        worksheet["!ref"] = `A1:N${Math.max(lastDataRow, 9)}`;
+        XLSX.utils.book_append_sheet(workbook, worksheet, month);
+      });
+
+      const base64 = XLSX.write(workbook, {
+        bookType: "xlsx",
+        type: "base64",
+        cellStyles: true,
+        compression: true
+      });
+      const fileName = "Car_Run_2027_Annual.xlsx";
+      const fileUri = `${FileSystem.cacheDirectory}${fileName}`;
+      await FileSystem.writeAsStringAsync(fileUri, base64, {
+        encoding: FileSystem.EncodingType.Base64
+      });
+
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(fileUri, {
+          mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          dialogTitle: "Export 2027 Car Run Workbook"
+        });
+      } else {
+        Alert.alert("Export ready", `Workbook saved at ${fileUri}`);
+      }
+    } catch (error) {
+      Alert.alert("Export Error", String(error?.message || error));
+    }
+  };
+  
+  /* ---------- search ---------- */
+
+  const query = search.trim().toLowerCase();
+  const filteredCases = cases.filter(c =>
+    [c.plate, c.letters, c.station, c.report, String(c.id)]
+      .some(value => String(value ?? "").toLowerCase().includes(query))
+  );
+
+  /* ---------- UI ---------- */
+
+  return (
+    <SafeAreaView style={styles.container}>
+      <StatusBar backgroundColor="#102b46" barStyle="light-content" />
+
+      <View style={styles.header}>
+        <Text style={styles.headerTitle}>CAR RUN MANAGEMENT</Text>
+        <Text style={styles.headerSub}>RUN CAR • CASE RECORD SYSTEM</Text>
+      </View>
+
+      <TouchableOpacity style={styles.importButton} onPress={importExcel}>
+        <Text style={styles.buttonText}>IMPORT COMPANY EXCEL</Text>
+      </TouchableOpacity>
+      <TouchableOpacity style={styles.exportButton} onPress={exportExcel}>
+        <Text style={styles.buttonText}>EXPORT 2027 ANNUAL EXCEL (12 MONTHS)</Text>
+      </TouchableOpacity>
+
+      <View style={styles.tabs}>
+        {["Dashboard", "Cases", "Add Case"].map(t => (
+          <TouchableOpacity
+            key={t}
+            style={[styles.tab, tab === t && styles.activeTab]}
+            onPress={() => goToTab(t)}
+          >
+            <Text style={[styles.tabText, tab === t && styles.activeTabText]}>{t}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+
+      {tab === "Dashboard" && (
+        <ScrollView contentContainerStyle={styles.content}>
+          <Text style={styles.heading}>Dashboard</Text>
+          <View style={styles.statsGrid}>
+            <Stat label="Total Shortages" value={totalShortage} color="#d35400" />
+            <Stat label="Total Paid" value={totalPaid} color="#16834a" />
+            <Stat label="Total Remaining" value={totalRemaining} color="#c0392b" />
+            <Stat label="Total Cases" value={cases.length} count />
+          </View>
+
+          <Text style={styles.sectionTitle}>CASE STATUS</Text>
+          {["Paid", "Partially Paid", "Unpaid"].map(s => (
+            <View style={styles.statusRow} key={s}>
+              <Text style={styles.statusName}>{s}</Text>
+              <Text style={styles.statusCount}>{cases.filter(c => c.status === s).length}</Text>
+            </View>
+          ))}
+
+          <TouchableOpacity
+            style={styles.primaryButton}
+            onPress={() => {
+              setEditingId(null);
+              setForm(emptyForm);
+              setTab("Add Case");
+            }}
+          >
+            <Text style={styles.buttonText}>+ ADD NEW CAR RUN CASE</Text>
+          </TouchableOpacity>
+        </ScrollView>
+      )}
+
+      {tab === "Add Case" && (
+        <KeyboardAvoidingView
+          style={{ flex: 1 }}
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
+        >
+          <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+            <Text style={styles.heading}>
+              {editingId ? "Edit Case #" + editingId : "Add New Case"}
+            </Text>
+
+            <Field label="Date (YYYY-MM-DD)" value={form.date}
+              onChangeText={v => updateField("date", v)} />
+            <Field label="Station Number" value={form.station}
+              onChangeText={v => updateField("station", v)} keyboardType="numeric" />
+            <Field label="Plate Number" value={form.plate}
+              onChangeText={v => updateField("plate", v)} keyboardType="numeric" />
+            <Field label="Plate Letters" value={form.letters}
+              onChangeText={v => updateField("letters", v)} />
+            <Field label="Shortage Amount" value={form.shortage}
+              onChangeText={v => updateField("shortage", v)} keyboardType="decimal-pad" />
+            <Field label="Paid Amount" value={form.paid}
+              onChangeText={v => updateField("paid", v)} keyboardType="decimal-pad" />
+
+            <View style={styles.calculation}>
+              <Text style={styles.calcText}>Remaining: {money(remaining)}</Text>
+              <Text style={styles.calcText}>Payment Status: {status}</Text>
+            </View>
+
+            <Field label="Report Number" value={form.report}
+              onChangeText={v => updateField("report", v)} />
+
+            <View style={styles.field}>
+              <Text style={styles.label}>Notes</Text>
+              <TextInput
+                style={[styles.input, { height: 90, textAlignVertical: "top" }]}
+                value={form.notes}
+                onChangeText={v => updateField("notes", v)}
+                multiline
+                placeholder="Enter notes"
+                placeholderTextColor="#8b98a8"
+              />
+            </View>
+
+            <TouchableOpacity style={styles.primaryButton} onPress={saveCase}>
+              <Text style={styles.buttonText}>{editingId ? "UPDATE CASE" : "SAVE CASE"}</Text>
+            </TouchableOpacity>
+
+            {editingId ? (
+              <TouchableOpacity style={styles.deleteButton} onPress={deleteCase}>
+                <Text style={styles.buttonText}>DELETE CASE</Text>
+              </TouchableOpacity>
+            ) : null}
+
+            <TouchableOpacity
+              style={styles.cancelButton}
+              onPress={() => {
+                setEditingId(null);
+                setForm(emptyForm);
+                setTab("Cases");
+              }}
+            >
+              <Text style={styles.cancelText}>CANCEL</Text>
+            </TouchableOpacity>
+          </ScrollView>
+        </KeyboardAvoidingView>
+      )}
+
+      {tab === "Cases" && (
+        <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+          <Text style={styles.heading}>Car Run Cases ({cases.length})</Text>
+
+          <TextInput
+            style={styles.input}
+            value={search}
+            onChangeText={setSearch}
+            placeholder="Search plate, station, report or case number"
+            placeholderTextColor="#8b98a8"
+          />
+
+          {filteredCases.length === 0 ? (
+            <Text style={styles.empty}>No cases found. Add your first case.</Text>
+          ) : filteredCases.map(item => (
+            <TouchableOpacity
+              key={item.id}
+              style={styles.caseCard}
+              onPress={() => editCase(item)}
+            >
+              <View style={styles.caseTop}>
+                <Text style={styles.caseTitle}>CASE #{item.id}</Text>
+                <Text style={[
+                  styles.caseStatus,
+                  {
+                    color: item.status === "Paid" ? "#16834a" :
+                      item.status === "Unpaid" ? "#c0392b" : "#d97706"
+                  }
+                ]}>{item.status}</Text>
+              </View>
+              <Text style={styles.caseText}>Date: {item.date}</Text>
+              <Text style={styles.caseText}>Station: {item.station}</Text>
+              <Text style={styles.caseText}>Plate: {item.plate} {item.letters}</Text>
+              <Text style={styles.caseText}>Report: {item.report || "Not entered"}</Text>
+              <View style={styles.caseAmounts}>
+                <Text>Shortage: {money(item.shortage)}</Text>
+                <Text>Paid: {money(item.paid)}</Text>
+                <Text>Remaining: {money(item.remaining)}</Text>
+              </View>
+              <Text style={styles.editHint}>Tap to edit or delete this case</Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+      )}
+
+      <View style={styles.footer}>
+        <Text style={styles.footerText}>CAR RUN MANAGEMENT SYSTEM</Text>
+      </View>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: "#f1f5f9",
+    paddingTop: Platform.OS === "android" ? StatusBar.currentHeight || 0 : 0
+  },
+  header: { backgroundColor: "#102b46", padding: 20 },
+  headerTitle: { color: "#fff", fontSize: 20, fontWeight: "bold" },
+  headerSub: { color: "#b8c9d9", fontSize: 11, marginTop: 5 },
+  importButton: { backgroundColor: "#1677cc", padding: 15, margin: 12, borderRadius: 10 },
+  exportButton: { backgroundColor: "#16804a", padding: 15, marginHorizontal: 12, marginBottom: 12, borderRadius: 10 },
+  tabs: { flexDirection: "row", backgroundColor: "#fff" },
+  tab: { flex: 1, paddingVertical: 14, alignItems: "center" },
+  activeTab: { borderBottomWidth: 3, borderBottomColor: "#1683d8" },
+  tabText: { color: "#607080", fontSize: 12, fontWeight: "600" },
+  activeTabText: { color: "#1683d8" },
+  content: { padding: 16, paddingBottom: 35 },
+  heading: { fontSize: 22, fontWeight: "bold", color: "#102b46", marginBottom: 16 },
+  statsGrid: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between" },
+  stat: { width: "48%", backgroundColor: "#fff", padding: 16, borderRadius: 12, marginBottom: 12 },
+  statLabel: { color: "#65758b", fontSize: 12 },
+  statValue: { fontSize: 20, fontWeight: "bold", marginTop: 8 },
+  sectionTitle: { fontSize: 14, fontWeight: "bold", marginTop: 15, marginBottom: 10, color: "#102b46" },
+  statusRow: { backgroundColor: "#fff", padding: 15, borderRadius: 9, marginBottom: 8, flexDirection: "row", justifyContent: "space-between" },
+  statusName: { color: "#26384b", fontWeight: "600" },
+  statusCount: { color: "#1683d8", fontWeight: "bold" },
+  primaryButton: { backgroundColor: "#1675bd", padding: 16, borderRadius: 10, alignItems: "center", marginTop: 18 },
+  deleteButton: { backgroundColor: "#c0392b", padding: 16, borderRadius: 10, alignItems: "center", marginTop: 12 },
+  buttonText: { color: "#fff", fontWeight: "bold", textAlign: "center" },
+  field: { marginBottom: 13 },
+  label: { color: "#26384b", fontWeight: "600", marginBottom: 6, fontSize: 13 },
+  input: { backgroundColor: "#fff", borderWidth: 1, borderColor: "#d8e0e8", borderRadius: 8, padding: 13, color: "#172b4d", fontSize: 14 },
+  calculation: { backgroundColor: "#e2effa", padding: 14, borderRadius: 9, marginBottom: 14 },
+  calcText: { color: "#124b75", fontWeight: "bold", marginVertical: 3 },
+  cancelButton: { padding: 14, alignItems: "center" },
+  cancelText: { color: "#65758b", fontWeight: "bold" },
+  caseCard: { backgroundColor: "#fff", borderRadius: 12, padding: 15, marginTop: 12 },
+  caseTop: { flexDirection: "row", justifyContent: "space-between", marginBottom: 10 },
+  caseTitle: { fontWeight: "bold", color: "#102b46", fontSize: 15 },
+  caseStatus: { fontWeight: "bold", fontSize: 12 },
+  caseText: { color: "#425466", marginBottom: 5, fontSize: 13 },
+  caseAmounts: { borderTopWidth: 1, borderColor: "#e5eaf0", marginTop: 10, paddingTop: 10 },
+  editHint: { color: "#1675bd", fontSize: 11, marginTop: 10 },
+  empty: { textAlign: "center", color: "#718096", marginTop: 35 },
+  footer: { padding: 10, alignItems: "center", backgroundColor: "#fff" },
+  footerText: { fontSize: 10, color: "#8291a2" }
+});
