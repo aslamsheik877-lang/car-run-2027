@@ -2,13 +2,18 @@
   "expo": {
     "name": "Car Run 2027",
     "slug": "car-run-2027",
-    "owner": "aslam026s-team",
+    "owner": "aslamsheik877s-team",
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "android": {
       "package": "com.aslam026s.carrun2027"
     },
-    "plugins": ["expo-sharing", "expo-document-picker"]
+    "plugins": ["expo-sharing", "expo-document-picker"],
+    "extra": {
+      "eas": {
+        "projectId": "2ce9edac-0928-4e41-8d96-a5d153637016"
+      }
+    }
   }
 }
