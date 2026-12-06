@@ -3,7 +3,6 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as XLSX from "xlsx-js-style";
 import JSZip from "jszip";
 import * as FileSystem from "expo-file-system/legacy";
-import * as DocumentPicker from "expo-document-picker";
 import * as Sharing from "expo-sharing";
 
 import {
@@ -27,8 +26,6 @@ const STORAGE_SCHEMA_VERSION = 3;
 // Stable local workspace id. Future sign-in can map this field to an authenticated supervisor id.
 const LOCAL_PROFILE_ID = "local-supervisor";
 const BACKUP_KEY = "car_run_cases_backup";
-const TEMPLATE_KEY = "car_run_company_template_base64";
-const TEMPLATE_NAME_KEY = "car_run_company_template_name";
 const APP_YEAR = "2027";
 
 const MONTH_NAMES = [
@@ -93,45 +90,8 @@ const numberValue = (value) => {
   return Number.isFinite(parsed) ? parsed : 0;
 };
 
-const parseExcelDate = (value) => {
-  if (value instanceof Date && !Number.isNaN(value.getTime())) {
-    return formatLocalDate(value);
-  }
-
-  if (typeof value === "number") {
-    const parts = XLSX.SSF.parse_date_code(value);
-    if (parts && parts.y && parts.m && parts.d) {
-      const result = `${parts.y}-${String(parts.m).padStart(2, "0")}-${String(parts.d).padStart(2, "0")}`;
-      return isValidIsoDate(result) ? result : "";
-    }
-  }
-
-  const raw = toLatinDigits(value).replace(/[٫٬]/g, "").trim();
-  if (!raw) return "";
-
-  const iso = raw.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
-  if (iso) {
-    const result = `${iso[1]}-${String(iso[2]).padStart(2, "0")}-${String(iso[3]).padStart(2, "0")}`;
-    return isValidIsoDate(result) ? result : "";
-  }
-
-  const dmy = raw.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
-  if (dmy) {
-    const result = `${dmy[3]}-${String(dmy[2]).padStart(2, "0")}-${String(dmy[1]).padStart(2, "0")}`;
-    return isValidIsoDate(result) ? result : "";
-  }
-
-  const parsed = new Date(raw);
-  if (Number.isNaN(parsed.getTime())) return "";
-  const result = formatLocalDate(parsed);
-  return isValidIsoDate(result) ? result : "";
-};
-
-const toLatinDigits = (value) => String(value ?? "")
-  .replace(/[٠-٩]/g, digit => String("٠١٢٣٤٥٦٧٨٩".indexOf(digit)))
-  .replace(/[۰-۹]/g, digit => String("۰۱۲۳۴۵۶۷۸۹".indexOf(digit)));
-
-const remainingFormula = (excelRow) => `IF(COUNTA(F${excelRow}:G${excelRow})=0,"",MAX(0,F${excelRow}-G${excelRow}))`;
+const remainingFormula = (excelRow) => `IF(AND(F${excelRow}="",G${excelRow}=""),"",MAX(0,N(F${excelRow})-N(G${excelRow})))`;
+const paymentStatusFormula = (excelRow) => `IF(AND(B${excelRow}="",C${excelRow}="",D${excelRow}="",F${excelRow}=""),"",IF(F${excelRow}<=0,"Unpaid",IF(H${excelRow}<=0,"Paid",IF(G${excelRow}>0,"Partially Paid","Unpaid"))))`;
 
 const getCaseStatus = (shortage, paid) => {
   if (shortage <= 0) return "Unpaid";
@@ -183,85 +143,6 @@ const displayDate = (iso) => {
 
 /* ------------------------ company workbook helpers ------------------------ */
 
-const HEADER_ALIASES = {
-  caseNo: ["caseno", "casenumber", "case", "serialno", "serialnumber", "sno", "slno", "#"],
-  date: ["rundate", "date", "carundate", "transactiondate", "التاريخ", "تاريخالهروب"],
-  station: ["stationnumber", "stationno", "station", "stationid", "رقمالمحطة", "المحطة"],
-  plate: ["platenumber", "plateno", "plate", "vehiclenumber", "رقماللوحة", "رقمالمركبة"],
-  letters: ["plateletters", "plateletter", "letters", "حروفاللوحة"],
-  shortage: ["shortageamount", "shortage", "shortagevalue", "قيمةالعجز", "مبلغالهروب"],
-  paid: ["paidamount", "amountpaid", "paid", "المبلغالمسدد", "المبلغالمدفوع"],
-  remaining: ["remainingamount", "remaining", "balance", "المتبقي"],
-  status: ["paymentstatus", "status", "حالةالسداد"],
-  report: ["reportnumber", "reportno", "report", "رقمالبلاغ"],
-  notes: ["notes", "remarks", "ملاحظات"],
-  supervisor: ["supervisor", "المشرف"],
-  emId: ["emid", "employeeid", "employeeno", "em id"]
-};
-
-const findHeaderInfo = (rows) => {
-  let best = { index: -1, score: 0, headers: [] };
-  const maxRows = Math.min(rows.length, 30);
-  for (let index = 0; index < maxRows; index += 1) {
-    const headers = (rows[index] || []).map(normalizeHeader);
-    const groups = ["date", "station", "plate", "shortage"];
-    const score = groups.reduce((total, key) => total + (
-      headers.some(header => HEADER_ALIASES[key].some(alias =>
-        header === alias || (alias.length > 4 && header.includes(alias))
-      )) ? 1 : 0
-    ), 0);
-    if (score > best.score) best = { index, score, headers };
-  }
-  return best.score >= 3 ? best : { index: -1, score: 0, headers: [] };
-};
-
-const getColumnMap = (headers) => {
-  const findCol = (key, fallback = -1) => {
-    const aliases = HEADER_ALIASES[key];
-    const exact = headers.findIndex(header => aliases.includes(header));
-    if (exact >= 0) return exact;
-    const partial = headers.findIndex(header => aliases.some(alias => alias.length > 4 && header.includes(alias)));
-    return partial >= 0 ? partial : fallback;
-  };
-  return {
-    caseNo: findCol("caseNo", 0),
-    date: findCol("date", 1),
-    station: findCol("station", 2),
-    plate: findCol("plate", 3),
-    letters: findCol("letters", 4),
-    shortage: findCol("shortage", 5),
-    paid: findCol("paid", 6),
-    remaining: findCol("remaining", 7),
-    status: findCol("status", 8),
-    report: findCol("report", 9),
-    notes: findCol("notes", 10),
-    // Do not guess L/M while importing a legacy template: M/N contains the summary.
-    supervisor: findCol("supervisor", -1),
-    emId: findCol("emId", -1)
-  };
-};
-
-const hasMeaningfulRowData = (row, cols) => {
-  const keys = ["date", "station", "plate", "letters", "shortage", "paid", "report", "notes", "supervisor", "emId"];
-  return keys.some(key => {
-    const column = cols[key];
-    if (!Number.isInteger(column) || column < 0) return false;
-    const value = row?.[column];
-    if (value === null || value === undefined) return false;
-    const text = String(value).trim();
-    return text !== "" && text !== "0" && text !== "0.00";
-  });
-};
-
-const getMonthIndexFromSheetName = (sheetName) => {
-  const name = normalizeHeader(sheetName);
-  return MONTH_NAMES.findIndex(month => {
-    const full = normalizeHeader(month);
-    const short = full.slice(0, 3);
-    return name === full || name === short || name.includes(full) || name.startsWith(short);
-  });
-};
-
 const setExcelCell = (worksheet, rowIndex, columnIndex, value, type, numberFormat) => {
   if (!Number.isInteger(columnIndex) || columnIndex < 0) return;
   const address = XLSX.utils.encode_cell({ r: rowIndex, c: columnIndex });
@@ -288,77 +169,6 @@ const setExcelFormula = (worksheet, rowIndex, columnIndex, formula, cachedValue,
   worksheet[address] = cell;
 };
 
-const cloneStyledCell = (worksheet, sourceAddress, targetAddress) => {
-  const source = worksheet[sourceAddress];
-  if (!source) return;
-  const target = { ...source, v: "", t: "s" };
-  delete target.f;
-  delete target.w;
-  worksheet[targetAddress] = target;
-};
-
-const moveSummaryRight = (worksheet) => {
-  const range = worksheet["!ref"] ? XLSX.utils.decode_range(worksheet["!ref"]) : { s: { r: 0, c: 0 }, e: { r: 8, c: 13 } };
-  // Legacy company template has summary in M:N. Move it to O:P to make room for L:M.
-  for (let row = 0; row <= range.e.r; row += 1) {
-    for (let col = 12; col <= 13; col += 1) {
-      const from = XLSX.utils.encode_cell({ r: row, c: col });
-      const to = XLSX.utils.encode_cell({ r: row, c: col + 2 });
-      if (worksheet[from] && !worksheet[to]) worksheet[to] = { ...worksheet[from] };
-      delete worksheet[from];
-    }
-  }
-  if (Array.isArray(worksheet["!merges"])) {
-    worksheet["!merges"] = worksheet["!merges"].map(merge => {
-      const next = { s: { ...merge.s }, e: { ...merge.e } };
-      if (next.s.c >= 12) next.s.c += 2;
-      if (next.e.c >= 12) next.e.c += 2;
-      return next;
-    });
-  }
-  if (Array.isArray(worksheet["!cols"])) {
-    const old = worksheet["!cols"];
-    const shifted = [];
-    old.forEach((col, index) => { shifted[index >= 12 ? index + 2 : index] = col; });
-    shifted[11] = { ...(shifted[11] || {}), wch: 18 };
-    shifted[12] = { ...(shifted[12] || {}), wch: 14 };
-    shifted[13] = { ...(shifted[13] || {}), wch: 3 };
-    worksheet["!cols"] = shifted;
-  }
-  range.e.c = Math.max(range.e.c + 2, 15);
-  worksheet["!ref"] = XLSX.utils.encode_range(range);
-};
-
-const prepareMasterColumns = (worksheet, rows, headerRow) => {
-  const headerCells = (rows[headerRow] || []).map(normalizeHeader);
-  const hasSupervisor = headerCells.includes("supervisor") || headerCells.includes("المشرف");
-  const hasEmId = headerCells.some(value => HEADER_ALIASES.emId.includes(value));
-  const hasSummaryAtM = Boolean(worksheet["M2"] || worksheet["M3"] || worksheet["N3"]);
-  const alreadyAtOP = Boolean(worksheet["O2"] || worksheet["O3"] || worksheet["P3"]);
-
-  if (!hasSupervisor && !hasEmId && hasSummaryAtM && !alreadyAtOP) moveSummaryRight(worksheet);
-
-  // Keep the two new fields fixed at L and M, matching the final approved template.
-  cloneStyledCell(worksheet, XLSX.utils.encode_cell({ r: headerRow, c: 10 }), XLSX.utils.encode_cell({ r: headerRow, c: 11 }));
-  cloneStyledCell(worksheet, XLSX.utils.encode_cell({ r: headerRow, c: 10 }), XLSX.utils.encode_cell({ r: headerRow, c: 12 }));
-  setExcelCell(worksheet, headerRow, 11, "Supervisor", "s");
-  setExcelCell(worksheet, headerRow, 12, "EM ID", "s");
-
-  if (Array.isArray(worksheet["!merges"])) {
-    worksheet["!merges"] = worksheet["!merges"].map(merge => {
-      if (merge.s.r === 0 && merge.s.c === 0 && merge.e.c === 10) return { s: { ...merge.s }, e: { ...merge.e, c: 12 } };
-      return merge;
-    });
-  }
-  if (Array.isArray(worksheet["!cols"])) {
-    worksheet["!cols"][11] = { ...(worksheet["!cols"][11] || {}), wch: 18 };
-    worksheet["!cols"][12] = { ...(worksheet["!cols"][12] || {}), wch: 14 };
-    worksheet["!cols"][13] = { ...(worksheet["!cols"][13] || {}), wch: 3 };
-  }
-  return { supervisor: 11, emId: 12 };
-};
-
-// xlsx-js-style does not write freeze panes, so the header rows are frozen in the generated sheet XML.
 const addFreezePane = async (base64, frozenRows, sheetIndex = 0) => {
   try {
     const zip = await JSZip.loadAsync(base64, { base64: true });
@@ -443,130 +253,6 @@ const updateMonthlySummary = (worksheet, monthRecords, dataStartRow) => {
   });
 };
 
-const updateImportedCompanyMonth = (workbook, records, monthIndex) => {
-  if (!workbook?.SheetNames?.length) throw new Error("The imported company workbook has no worksheets.");
-  let sheetName = workbook.SheetNames.find(name => getMonthIndexFromSheetName(name) === monthIndex);
-  if (!sheetName && workbook.SheetNames.length === 1) sheetName = workbook.SheetNames[0];
-  if (!sheetName || !workbook.Sheets[sheetName]) throw new Error(`The imported template does not contain a ${MONTH_NAMES[monthIndex]} worksheet.`);
-
-  const sourceSheetIndex = workbook.SheetNames.indexOf(sheetName);
-  const selectedSheetMetadata = Array.isArray(workbook.Workbook?.Sheets) ? workbook.Workbook.Sheets[sourceSheetIndex] : null;
-  const worksheet = workbook.Sheets[sheetName];
-  const rows = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: "", raw: true });
-  const headerInfo = findHeaderInfo(rows);
-  if (headerInfo.index < 0) throw new Error("The selected monthly sheet does not contain the required company headings.");
-  const headerRow = headerInfo.index;
-  const nextHeader = (rows[headerRow + 1] || []).map(normalizeHeader);
-  const hasSecondHeader = ["التاريخ", "المحطة", "رقماللوحة", "قيمةالعجز"].filter(alias => nextHeader.includes(alias)).length >= 2;
-  const dataStartRow = headerRow + (hasSecondHeader ? 2 : 1);
-  prepareMasterColumns(worksheet, rows, headerRow);
-  const bodyStyleSource = XLSX.utils.encode_cell({ r: dataStartRow, c: 10 });
-  cloneStyledCell(worksheet, bodyStyleSource, XLSX.utils.encode_cell({ r: dataStartRow, c: 11 }));
-  cloneStyledCell(worksheet, bodyStyleSource, XLSX.utils.encode_cell({ r: dataStartRow, c: 12 }));
-
-  const monthRecords = records
-    .filter(item => isValidIsoDate(item.date) && item.date.startsWith(`${APP_YEAR}-`) && Number(item.date.slice(5, 7)) === monthIndex + 1)
-    .map(normalizeSavedCase)
-    .sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
-
-  const oldRange = worksheet["!ref"] ? XLSX.utils.decode_range(worksheet["!ref"]) : { s: { r: 0, c: 0 }, e: { r: dataStartRow, c: 15 } };
-  const lastRowToClear = Math.max(oldRange.e.r, dataStartRow + monthRecords.length - 1);
-  const styleSourceRow = dataStartRow;
-
-  for (let rowIndex = dataStartRow; rowIndex <= lastRowToClear; rowIndex += 1) {
-    for (let col = 0; col <= 12; col += 1) {
-      const address = XLSX.utils.encode_cell({ r: rowIndex, c: col });
-      if (!worksheet[address] && rowIndex > styleSourceRow) {
-        const source = XLSX.utils.encode_cell({ r: styleSourceRow, c: col });
-        cloneStyledCell(worksheet, source, address);
-      }
-      const cell = worksheet[address];
-      if (!cell) continue;
-      const cleared = { ...cell, v: "", t: "s" };
-      delete cleared.f;
-      delete cleared.w;
-      worksheet[address] = cleared;
-    }
-  }
-
-  monthRecords.forEach((record, index) => {
-    const rowIndex = dataStartRow + index;
-    const excelRow = rowIndex + 1;
-    setExcelCell(worksheet, rowIndex, 0, index + 1, "n", "0");
-    setExcelCell(worksheet, rowIndex, 1, excelSerialFromIso(record.date), "n", "dd/mm/yyyy");
-    setExcelCell(worksheet, rowIndex, 2, record.station, "s");
-    setExcelCell(worksheet, rowIndex, 3, record.plate, "s");
-    setExcelCell(worksheet, rowIndex, 4, record.letters || "", "s");
-    setExcelCell(worksheet, rowIndex, 5, numberValue(record.shortage), "n", "#,##0.00");
-    setExcelCell(worksheet, rowIndex, 6, numberValue(record.paid), "n", "#,##0.00");
-    setExcelFormula(worksheet, rowIndex, 7, remainingFormula(excelRow), Math.max(0, numberValue(record.shortage) - numberValue(record.paid)), "#,##0.00");
-    setExcelFormula(worksheet, rowIndex, 8, `IF(COUNTA(A${excelRow}:G${excelRow},J${excelRow}:M${excelRow})=0,\"\",IF(F${excelRow}<=0,\"Unpaid\",IF(H${excelRow}<=0,\"Paid\",IF(G${excelRow}>0,\"Partially Paid\",\"Unpaid\"))))`, getCaseStatus(numberValue(record.shortage), numberValue(record.paid)), undefined, "str");
-    setExcelCell(worksheet, rowIndex, 9, record.report || "", "s");
-    setExcelCell(worksheet, rowIndex, 10, record.notes || "", "s");
-    setExcelCell(worksheet, rowIndex, 11, record.supervisor || "", "s");
-    setExcelCell(worksheet, rowIndex, 12, record.emId || "", "s");
-  });
-
-  // Keep the company-style report readable on mobile and desktop.
-  const titleStyle = { font: { name: "Arial", sz: 16, bold: true, color: { rgb: "FFFFFFFF" } }, fill: { patternType: "solid", fgColor: { rgb: "FF073451" } }, alignment: { horizontal: "center", vertical: "center" } };
-  const headerBorder = { top: { style: "thin", color: { rgb: "FFD8E4E3" } }, bottom: { style: "thin", color: { rgb: "FFD8E4E3" } }, left: { style: "thin", color: { rgb: "FFD8E4E3" } }, right: { style: "thin", color: { rgb: "FFD8E4E3" } } };
-  const dataBorder = headerBorder;
-  const titleCell = worksheet.A1 || { t: "s", v: "" };
-  titleCell.v = "SASCO FUEL STATION CAR RUN REPORT"; titleCell.t = "s"; titleCell.s = titleStyle; worksheet.A1 = titleCell;
-  if (Array.isArray(worksheet["!merges"])) worksheet["!merges"] = worksheet["!merges"].map(merge => merge.s.r === 0 && merge.s.c === 0 ? { s: { ...merge.s }, e: { ...merge.e, c: 12 } } : merge);
-  const headerPalette = ["FF087F83", "FF087F83", "FF087F83", "FF1475C9", "FF1475C9", "FF1475C9", "FF1475C9", "FF1475C9", "FF1475C9", "FF1475C9", "FF087F83", "FF087F83", "FF087F83"];
-  for (let col = 0; col <= 12; col += 1) {
-    const address = XLSX.utils.encode_cell({ r: headerRow, c: col });
-    const cell = worksheet[address] || { t: "s", v: "" };
-    cell.s = { font: { name: "Arial", sz: 10, bold: true, color: { rgb: "FFFFFFFF" } }, fill: { patternType: "solid", fgColor: { rgb: headerPalette[col] } }, alignment: { horizontal: "center", vertical: "center", wrapText: true }, border: headerBorder };
-    worksheet[address] = cell;
-  }
-  const visibleLastRow = Math.max(dataStartRow + monthRecords.length + 12, oldRange.e.r);
-  for (let rowIndex = dataStartRow; rowIndex <= visibleLastRow; rowIndex += 1) {
-    const excelRow = rowIndex + 1;
-    for (let col = 0; col <= 12; col += 1) {
-      const address = XLSX.utils.encode_cell({ r: rowIndex, c: col });
-      const cell = worksheet[address] || { t: "s", v: "" };
-      cell.s = { font: { name: "Arial", sz: 10, color: { rgb: "FF173B45" } }, alignment: { vertical: "center", wrapText: true }, border: dataBorder };
-      worksheet[address] = cell;
-    }
-    if (rowIndex >= dataStartRow + monthRecords.length) {
-      setExcelFormula(worksheet, rowIndex, 7, remainingFormula(excelRow), "", "#,##0.00", "str");
-      setExcelFormula(worksheet, rowIndex, 8, `IF(COUNTA(A${excelRow}:G${excelRow},J${excelRow}:M${excelRow})=0,\"\",IF(F${excelRow}<=0,\"Unpaid\",IF(H${excelRow}<=0,\"Paid\",IF(G${excelRow}>0,\"Partially Paid\",\"Unpaid\"))))`, "", undefined, "str");
-    }
-  }
-  if (worksheet["!cols"]) {
-    const widths = [10, 14, 13, 15, 15, 13, 12, 14, 19, 18, 28, 20, 16];
-    widths.forEach((wch, index) => { worksheet["!cols"][index] = { ...(worksheet["!cols"][index] || {}), wch }; });
-    worksheet["!cols"][13] = { ...(worksheet["!cols"][13] || {}), wch: 3 };
-    worksheet["!cols"][14] = { ...(worksheet["!cols"][14] || {}), wch: 22 };
-    worksheet["!cols"][15] = { ...(worksheet["!cols"][15] || {}), wch: 15 };
-  }
-  worksheet["!rows"] = worksheet["!rows"] || [];
-  worksheet["!rows"][0] = { ...(worksheet["!rows"][0] || {}), hpt: 34 };
-  worksheet["!rows"][headerRow] = { ...(worksheet["!rows"][headerRow] || {}), hpt: 36 };
-  for (let rowIndex = dataStartRow; rowIndex <= visibleLastRow; rowIndex += 1) worksheet["!rows"][rowIndex] = { ...(worksheet["!rows"][rowIndex] || {}), hpt: 27 };
-
-  updateMonthlySummary(worksheet, monthRecords, dataStartRow);
-  applyNumberFormats(worksheet, headerRow, visibleLastRow);
-  const lastDataRow = Math.max(dataStartRow + monthRecords.length - 1, dataStartRow);
-  worksheet["!autofilter"] = { ref: `A${headerRow + 1}:M${lastDataRow + 1}` };
-  const finalRange = worksheet["!ref"] ? XLSX.utils.decode_range(worksheet["!ref"]) : { s: { r: 0, c: 0 }, e: { r: 8, c: 15 } };
-  finalRange.e.r = Math.max(finalRange.e.r, 8, lastDataRow);
-  finalRange.e.c = Math.max(finalRange.e.c, 15);
-  finalRange.s.r = 0;
-  finalRange.s.c = 0;
-  worksheet["!ref"] = XLSX.utils.encode_range(finalRange);
-
-  // Only the month selected by the supervisor is retained in the exported file.
-  workbook.SheetNames = [sheetName];
-  Object.keys(workbook.Sheets).forEach(name => { if (name !== sheetName) delete workbook.Sheets[name]; });
-  workbook.Workbook = workbook.Workbook || {};
-  if (Array.isArray(workbook.Workbook.Sheets)) workbook.Workbook.Sheets = [selectedSheetMetadata || {}];
-  workbook.Workbook.CalcPr = { calcMode: "auto", fullCalcOnLoad: true, forceFullCalc: true };
-  return { workbook, sheetName, recordCount: monthRecords.length, freezeRows: dataStartRow };
-};
-
 const createFreshMonthlyWorkbook = (monthIndex, records) => {
   const month = MONTH_NAMES[monthIndex];
   const workbook = XLSX.utils.book_new();
@@ -595,7 +281,7 @@ const createFreshMonthlyWorkbook = (monthIndex, records) => {
   const border = { top: { style: "thin", color: { rgb: borderColor } }, bottom: { style: "thin", color: { rgb: borderColor } }, left: { style: "thin", color: { rgb: borderColor } }, right: { style: "thin", color: { rgb: borderColor } } };
   const titleStyle = { font: { name: "Arial", sz: 16, bold: true, color: { rgb: "FFFFFF" } }, fill: { patternType: "solid", fgColor: { rgb: "075157" } }, alignment: { horizontal: "center", vertical: "center" }, border };
   const headerStyle = { font: { name: "Arial", sz: 10, bold: true, color: { rgb: "FFFFFF" } }, fill: { patternType: "solid", fgColor: { rgb: "078486" } }, alignment: { horizontal: "center", vertical: "center", wrapText: true }, border };
-  const dataStyle = { font: { name: "Arial", sz: 10, color: { rgb: "24434A" } }, alignment: { vertical: "center" }, border };
+  const dataStyle = { font: { name: "Arial", sz: 10, color: { rgb: "24434A" } }, alignment: { horizontal: "center", vertical: "center", wrapText: true }, border };
   for (let col = 0; col <= 12; col += 1) {
     const title = XLSX.utils.encode_cell({ r: 0, c: col });
     worksheet[title] = { ...(worksheet[title] || {}), s: titleStyle };
@@ -612,7 +298,7 @@ const createFreshMonthlyWorkbook = (monthIndex, records) => {
     if (worksheet[XLSX.utils.encode_cell({ r: rowIndex, c: 0 })]) worksheet[XLSX.utils.encode_cell({ r: rowIndex, c: 0 })].z = "0";
     ["F", "G"].forEach((letter, k) => { const c = worksheet[`${letter}${rowIndex + 1}`]; if (c) c.z = "#,##0.00"; });
     setExcelFormula(worksheet, rowIndex, 7, remainingFormula(rowIndex + 1), Math.max(0, numberValue(monthRecords[i].shortage) - numberValue(monthRecords[i].paid)), "#,##0.00");
-    setExcelFormula(worksheet, rowIndex, 8, `IF(COUNTA(A${rowIndex + 1}:G${rowIndex + 1},J${rowIndex + 1}:M${rowIndex + 1})=0,\"\",IF(F${rowIndex + 1}<=0,\"Unpaid\",IF(H${rowIndex + 1}<=0,\"Paid\",IF(G${rowIndex + 1}>0,\"Partially Paid\",\"Unpaid\"))))`, getCaseStatus(monthRecords[i].shortage, monthRecords[i].paid), undefined, "str");
+    setExcelFormula(worksheet, rowIndex, 8, paymentStatusFormula(rowIndex + 1), getCaseStatus(monthRecords[i].shortage, monthRecords[i].paid), undefined, "str");
   }
   const summaryRows = [
     ["MONTH SUMMARY", String(APP_YEAR)], ["Total Shortage", null], ["Total Paid", null], ["Remaining", null],
@@ -631,7 +317,7 @@ const createFreshMonthlyWorkbook = (monthIndex, records) => {
       worksheet[address] = { ...(worksheet[address] || { t: "s", v: "" }), s: dataStyle };
     }
     setExcelFormula(worksheet, rowIndex, 7, remainingFormula(excelRow), "", "#,##0.00", "str");
-    setExcelFormula(worksheet, rowIndex, 8, `IF(COUNTA(A${excelRow}:G${excelRow},J${excelRow}:M${excelRow})=0,"",IF(F${excelRow}<=0,"Unpaid",IF(H${excelRow}<=0,"Paid",IF(G${excelRow}>0,"Partially Paid","Unpaid"))))`, "", undefined, "str");
+    setExcelFormula(worksheet, rowIndex, 8, paymentStatusFormula(excelRow), "", undefined, "str");
   }
   updateMonthlySummary(worksheet, monthRecords, 3);
   const summaryBorder = { top: { style: "thin", color: { rgb: "FFD8E4E3" } }, bottom: { style: "thin", color: { rgb: "FFD8E4E3" } }, left: { style: "thin", color: { rgb: "FFD8E4E3" } }, right: { style: "thin", color: { rgb: "FFD8E4E3" } } };
@@ -639,7 +325,7 @@ const createFreshMonthlyWorkbook = (monthIndex, records) => {
     for (let col = 14; col <= 15; col += 1) {
       const address = XLSX.utils.encode_cell({ r: rowIndex, c: col });
       const cell = worksheet[address] || { t: "s", v: "" };
-      cell.s = { font: { name: "Arial", sz: rowIndex === 1 ? 11 : 10, bold: rowIndex === 1 || col === 14, color: { rgb: rowIndex === 1 ? "FFFFFFFF" : "FF102B46" } }, fill: { patternType: "solid", fgColor: { rgb: rowIndex === 1 ? "FF073451" : (col === 14 ? "FFEAF2F8" : "FFFFFFFF") } }, alignment: { horizontal: rowIndex === 1 ? "center" : (col === 14 ? "left" : "right"), vertical: "center", wrapText: true }, border: summaryBorder };
+      cell.s = { font: { name: "Arial", sz: rowIndex === 1 ? 11 : 10, bold: rowIndex === 1 || col === 14, color: { rgb: rowIndex === 1 ? "FFFFFFFF" : "FF102B46" } }, fill: { patternType: "solid", fgColor: { rgb: rowIndex === 1 ? "FF073451" : (col === 14 ? "FFEAF2F8" : "FFFFFFFF") } }, alignment: { horizontal: "center", vertical: "center", wrapText: true }, border: summaryBorder };
       worksheet[address] = cell;
     }
   }
@@ -651,14 +337,6 @@ const createFreshMonthlyWorkbook = (monthIndex, records) => {
 };
 
 /* ------------------------ reusable UI components ------------------------ */
-
-const BrandMark = () => (
-  <View style={styles.brandMark}>
-    <Text style={styles.brandArabic}>ساسكو</Text>
-    <View style={styles.brandDivider} />
-    <Text style={styles.brandEnglish}>SASCO</Text>
-  </View>
-);
 
 const Field = ({ label, value, onChangeText, keyboardType, placeholder, multiline }) => (
   <View style={styles.field}>
@@ -710,8 +388,6 @@ export default function App() {
   const [storageReady, setStorageReady] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [search, setSearch] = useState("");
-  const [companyTemplateBase64, setCompanyTemplateBase64] = useState("");
-  const [companyTemplateName, setCompanyTemplateName] = useState("");
   const [busyAction, setBusyAction] = useState("");
   const [selectedExportMonth, setSelectedExportMonth] = useState(() => {
     const now = new Date();
@@ -759,14 +435,6 @@ export default function App() {
         Alert.alert("Storage Error", "Saved records were damaged. A backup copy was kept.");
       }
 
-      try {
-        const template = await AsyncStorage.getItem(TEMPLATE_KEY);
-        const templateName = await AsyncStorage.getItem(TEMPLATE_NAME_KEY);
-        if (template) setCompanyTemplateBase64(template);
-        if (templateName) setCompanyTemplateName(templateName);
-      } catch (error) {
-        Alert.alert("Template Notice", "The saved company Excel template could not be loaded. You can import it again.");
-      }
       setStorageReady(true);
     };
     loadSavedData();
@@ -883,146 +551,6 @@ export default function App() {
     setTab("Add Case");
   };
 
-  /* ------------------------------ import ------------------------------ */
-
-  const importExcel = async () => {
-    if (!storageReady || busyAction) return;
-    setBusyAction("import");
-    try {
-      const result = await DocumentPicker.getDocumentAsync({
-        type: [
-          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-          "application/vnd.ms-excel",
-          "text/csv",
-          "application/octet-stream"
-        ],
-        copyToCacheDirectory: true,
-        multiple: false
-      });
-      if (result.canceled || !result.assets?.length) return;
-
-      const file = result.assets[0];
-      const base64 = await FileSystem.readAsStringAsync(file.uri, {
-        encoding: FileSystem.EncodingType.Base64
-      });
-      const workbook = XLSX.read(base64, { type: "base64", cellStyles: true });
-      const imported = [];
-      let outsideYear = 0;
-      let invalidAmounts = 0;
-      let invalidRows = 0;
-      let recognizedSheets = 0;
-
-      workbook.SheetNames.forEach(sheetName => {
-        const worksheet = workbook.Sheets[sheetName];
-        if (!worksheet) return;
-        const rows = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: "", raw: true });
-        if (!rows.length) return;
-        const headerInfo = findHeaderInfo(rows);
-        if (headerInfo.index < 0) return;
-        recognizedSheets += 1;
-        const cols = getColumnMap(headerInfo.headers);
-
-        rows.slice(headerInfo.index + 1).forEach(row => {
-          // Ignore truly empty/formatted template rows, including rows that only contain a serial placeholder.
-          if (!hasMeaningfulRowData(row, cols)) return;
-
-          const rawDate = row[cols.date];
-          const date = parseExcelDate(rawDate);
-          const station = String(row[cols.station] ?? "").trim();
-          const plate = String(row[cols.plate] ?? "").trim();
-          const shortageRaw = row[cols.shortage];
-          const shortageAmount = numberValue(shortageRaw);
-
-          if (!date || !station || !plate || shortageAmount <= 0) {
-            invalidRows += 1;
-            return;
-          }
-
-
-          if (!date.startsWith(`${APP_YEAR}-`)) {
-            outsideYear += 1;
-            return;
-          }
-          const paidAmount = numberValue(row[cols.paid]);
-          if (paidAmount < 0) {
-            invalidAmounts += 1;
-            return;
-          }
-
-          imported.push({
-            date,
-            station,
-            plate,
-            letters: String(row[cols.letters] ?? "").trim().toUpperCase(),
-            shortage: shortageAmount,
-            paid: paidAmount,
-            remaining: Math.max(0, shortageAmount - paidAmount),
-            status: getCaseStatus(shortageAmount, paidAmount),
-            report: String(row[cols.report] ?? "").trim(),
-            notes: String(row[cols.notes] ?? "").trim(),
-            supervisor: cols.supervisor >= 0 ? String(row[cols.supervisor] ?? "").trim() : "",
-            emId: cols.emId >= 0 ? String(row[cols.emId] ?? "").trim() : ""
-          });
-        });
-      });
-
-      if (recognizedSheets === 0) {
-        Alert.alert("Excel format not recognized", "I could not find the Run Date, Station, Plate and Shortage headings. Please choose the original company Car Run workbook.");
-        return;
-      }
-
-      // Save the selected company workbook even when it is an empty template. Future exports update this same template.
-      await AsyncStorage.setItem(TEMPLATE_KEY, base64);
-      await AsyncStorage.setItem(TEMPLATE_NAME_KEY, file.name || "Company Excel Template.xlsx");
-      setCompanyTemplateBase64(base64);
-      setCompanyTemplateName(file.name || "Company Excel Template.xlsx");
-
-      const recordKey = item => [
-        item.date,
-        item.station,
-        item.plate,
-        item.letters,
-        numberValue(item.shortage),
-        item.report
-      ].map(value => String(value ?? "").trim().toLowerCase()).join("|");
-
-      const seen = new Set(cases.map(recordKey));
-      const additions = [];
-      let duplicates = 0;
-      imported.forEach(record => {
-        const key = recordKey(record);
-        if (seen.has(key)) {
-          duplicates += 1;
-          return;
-        }
-        seen.add(key);
-        additions.push(record);
-      });
-
-      if (additions.length) {
-        const firstId = nextCaseId(cases);
-        const savedRecords = additions.map((record, index) => ({ ...record, id: firstId + index, ownerId: LOCAL_PROFILE_ID }));
-        setCases(previous => [...previous, ...savedRecords]);
-      }
-
-      if (additions.length === 0 && imported.length === 0) {
-        Alert.alert(
-          "Company Excel template saved",
-          `${file.name || "The company workbook"} is now linked to the app. No existing case records were found. New cases will be added to the correct monthly sheet when you export.`
-        );
-      } else {
-        Alert.alert(
-          "Import finished",
-          `${additions.length} new ${APP_YEAR} records added. Duplicates skipped: ${duplicates}. Outside ${APP_YEAR}: ${outsideYear}. Invalid amounts: ${invalidAmounts}. Incomplete rows skipped: ${invalidRows}.\n\nCompany template saved: ${file.name || "Company Excel"}`
-        );
-      }
-    } catch (error) {
-      Alert.alert("Import Error", String(error?.message || error));
-    } finally {
-      setBusyAction("");
-    }
-  };
-
   /* ------------------------------ monthly export ------------------------------ */
 
   const exportMonthlyExcel = async () => {
@@ -1034,26 +562,14 @@ export default function App() {
         .filter(item => isValidIsoDate(item.date) && item.date.startsWith(`${APP_YEAR}-`) && Number(item.date.slice(5, 7)) === selectedExportMonth + 1)
         .map(normalizeSavedCase);
 
-      let workbook;
-      let freezeRows = 3;
-      let freezeSheetIndex = 0;
-      if (companyTemplateBase64) {
-        workbook = XLSX.read(companyTemplateBase64, { type: "base64", cellStyles: true });
-        const result = updateImportedCompanyMonth(workbook, monthRecords, selectedExportMonth);
-        workbook = result.workbook;
-        freezeRows = result.freezeRows;
-        freezeSheetIndex = Math.max(0, workbook.SheetNames.indexOf(result.sheetName));
-      } else {
-        workbook = createFreshMonthlyWorkbook(selectedExportMonth, monthRecords);
-      }
-
+      const workbook = createFreshMonthlyWorkbook(selectedExportMonth, monthRecords);
       let base64 = XLSX.write(workbook, {
         bookType: "xlsx",
         type: "base64",
         cellStyles: true,
         compression: true
       });
-      base64 = await addFreezePane(base64, freezeRows, freezeSheetIndex);
+      base64 = await addFreezePane(base64, 3, 0);
       const fileName = `SASCO_Car_Run_${monthName}_${APP_YEAR}.xlsx`;
       const fileUri = `${FileSystem.cacheDirectory}${fileName}`;
       await FileSystem.writeAsStringAsync(fileUri, base64, {
@@ -1099,7 +615,6 @@ export default function App() {
         resizeMode="cover"
       >
         <View style={styles.heroOverlay} />
-        <BrandMark />
         <View style={styles.heroTextWrap}>
           <Text style={styles.heroTitle}>CAR RUN MANAGEMENT</Text>
           <Text style={styles.heroSubtitle}>RUN CAR • CASE RECORD SYSTEM</Text>
@@ -1108,17 +623,6 @@ export default function App() {
       </ImageBackground>
 
       <View style={styles.actionsWrap}>
-        <TouchableOpacity
-          style={[styles.actionButton, styles.importButton]}
-          onPress={importExcel}
-          disabled={Boolean(busyAction)}
-          activeOpacity={0.86}
-        >
-          {busyAction === "import" ? <ActivityIndicator color="#FFFFFF" /> : <Text style={styles.actionIcon}>⇧</Text>}
-          <View style={styles.actionDivider} />
-          <Text style={styles.actionLabel}>IMPORT COMPANY EXCEL</Text>
-          <Text style={styles.actionArrow}>›</Text>
-        </TouchableOpacity>
         <View style={styles.monthExportWrap}>
           <Text style={styles.monthExportTitle}>CHOOSE MONTH TO EXPORT · {APP_YEAR}</Text>
           <Text style={styles.monthExportHint}>{MONTH_NAMES[selectedExportMonth]} {APP_YEAR} · {cases.filter(item => isValidIsoDate(item.date) && item.date.startsWith(`${APP_YEAR}-`) && Number(item.date.slice(5, 7)) === selectedExportMonth + 1).length} saved cases</Text>
@@ -1146,11 +650,6 @@ export default function App() {
             <Text style={styles.actionArrow}>›</Text>
           </TouchableOpacity>
         </View>
-        {companyTemplateName ? (
-          <Text style={styles.templateHint}>Linked template: {companyTemplateName}</Text>
-        ) : (
-          <Text style={styles.templateHint}>Import your company workbook once to preserve its Excel format</Text>
-        )}
       </View>
 
       <View style={styles.screenArea}>
@@ -1379,26 +878,12 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFillObject,
     backgroundColor: "rgba(4, 48, 54, 0.78)"
   },
-  brandMark: {
-    width: 68,
-    height: 68,
-    borderRadius: 34,
-    backgroundColor: "#FFFFFF",
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: 3,
-    borderColor: "rgba(255,255,255,0.65)"
-  },
-  brandArabic: { color: COLORS.deep, fontSize: 17, fontWeight: "900", marginBottom: -1 },
-  brandDivider: { width: 36, height: 1, backgroundColor: "#C8D9D4", marginVertical: 2 },
-  brandEnglish: { color: COLORS.deep, fontSize: 11, fontWeight: "900", letterSpacing: 1.2 },
-  heroTextWrap: { flex: 1, marginLeft: 14, borderLeftWidth: 1.5, borderLeftColor: "rgba(255,255,255,0.7)", paddingLeft: 13 },
+  heroTextWrap: { flex: 1, marginLeft: 0, borderLeftWidth: 1.5, borderLeftColor: "rgba(255,255,255,0.7)", paddingLeft: 13 },
   heroTitle: { color: "#FFFFFF", fontSize: 18, fontWeight: "900", letterSpacing: 0.25 },
   heroSubtitle: { color: "#E3F0EF", fontSize: 10, fontWeight: "700", marginTop: 5, letterSpacing: 0.45 },
   heroBrandLine: { color: "#BDE6D1", fontSize: 8, fontWeight: "800", marginTop: 7, letterSpacing: 1.25 },
   actionsWrap: { backgroundColor: "#FFFFFF", paddingHorizontal: 13, paddingTop: 11, paddingBottom: 8, borderBottomWidth: 1, borderBottomColor: COLORS.line },
   actionButton: { minHeight: 49, borderRadius: 11, flexDirection: "row", alignItems: "center", paddingHorizontal: 17, marginBottom: 8, elevation: 2 },
-  importButton: { backgroundColor: COLORS.teal },
   exportButton: { backgroundColor: COLORS.greenDark },
   actionIcon: { color: "#FFFFFF", fontSize: 26, fontWeight: "700", width: 34, textAlign: "center" },
   actionDivider: { height: 27, width: 1, backgroundColor: "rgba(255,255,255,0.5)", marginHorizontal: 14 },

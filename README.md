@@ -9,7 +9,7 @@ Date, Station, Plate Letters, Plate Number, Shortage Amount and Paid Amount.
 Supervisor, EM ID and Notes are inside the expandable Additional Details section.
 
 ## Monthly Excel export
-Choose the required month and export one monthly worksheet. The company workbook's A–K columns are preserved, Supervisor and EM ID are added in L–M, and the Month Summary is positioned in O–P. Remaining and Payment Status are calculated automatically. Blank rows remain blank and are excluded from case counts.
+Choose the required month and export one monthly worksheet generated directly from records saved in the app. No company Excel import is required. The workbook includes case details in columns A–M and a Month Summary in O–P. Remaining and Payment Status are formula-driven; blank rows remain visually empty. Data and summary cells are center-aligned for supervisor review.
 
 ## Run
 Install dependencies with `npm install`, then start Expo with `npx expo start`.
