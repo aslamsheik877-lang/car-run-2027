@@ -1,38 +1,32 @@
-# Car Run Management 2027 — QA report (v1.5.2)
+# Car Run Management 2027 — QA report (v1.5.3)
 
-## Fixes in this release
-- Excel formats are enforced after styling: A `0`; B `dd/mm/yyyy`; C–E text (leading zeros retained); F–H `#,##0.00`; I–M General; P3:P5 `#,##0.00`; P6 `0.0%`; P7:P9 integer.
-- Remaining is `MAX(0, Shortage-Paid)` in populated and spare rows; blank rows stay visually blank.
-- Dashboard Total Remaining cannot become negative on overpayment.
-- Overpayment is allowed in Add/Edit/Import; actual Paid is preserved, status is Paid, Remaining is zero.
-- Import handles date parsing without timezone-prone Date objects and normalizes Arabic/Persian digits.
-- A backup copy of records is saved after each successful load.
-- Freeze-pane insertion now targets the selected month worksheet in a multi-sheet company workbook, not always worksheet 1.
-- `package-lock.json` root version metadata is synchronized with `package.json` (1.5.2).
+This report describes the delivered ZIP only. It makes no claim about GitHub: branch, pull-request, merge or commit status were not checked and are not stated here. The ZIP has no git history.
 
-## Prior cloud QA results (reported in the supplied QA handoff)
-- ZIP integrity, `node --check`, install of 502 packages, `expo install --check`, Expo Doctor (18/20; two checks needed the Expo API), and `expo export --platform android` bundle were reported as passed.
-- A supplied sample workbook was reported as parsing 3 records with March totals of shortage 900, paid 400, remaining 500, recovery 44.4%, and counts Paid 1 / Partial 1 / Unpaid 1.
-- An overpayment sample was reported as Paid with zero Remaining; number formats and freeze pane A4 were reported verified using a fresh workbook.
-- These are retained as historical handoff results; they were not all independently reproduced in this runtime.
+## Contents of this version
+- Single-file Expo app (`App.js`), Expo ~58.1.1, React Native 0.88.1, Android package `com.aslam026s.carrun2027`, EAS `preview` profile builds an APK.
+- Records + selected-month Excel export only. No company Excel import, picker or template code; `expo-document-picker` removed.
+- SASCO station-photo banner (`assets/sasco_station_banner.jpg`) with the lines "CAR RUN MANAGEMENT", "RUN CAR • CASE RECORD SYSTEM", "SASCO STATION OPERATIONS".
+- Version 1.5.3 in `package.json`, `app.json`, `package-lock.json` and `README.md`.
 
-## Rechecks performed in this session (5 December 2026)
-- Project ZIP integrity: passed.
-- `node --check App.js`: passed after the latest source change.
-- `package.json`, `app.json`, and `eas.json` JSON parsing: passed.
-- `package-lock.json` version and root dependency metadata match `package.json`: passed.
-- Selected-month freeze-pane source wiring: passed static check.
+## Storage behaviour
+- Load: unreadable, damaged (bad JSON, `null`, records not a list) or missing-main-with-backup data blocks add/update/delete/export and is never overwritten. A copy is kept under `car_run_cases_damaged`. Banner offers Retry, Restore Backup, Start Empty.
+- Save: every add, update, delete and restore is written to `car_run_cases` in strict order (queued), then the same payload (with `savedAt`) is written to `car_run_cases_backup`, only after the main write succeeded, so the backup is never newer than the data.
+- Backup write failure: the old backup is removed so it cannot restore outdated data; the user is warned once; the next successful save recreates it. If removal also fails, the Restore dialog shows the backup time and a warning when the damaged data is newer.
+- Load heals a backup left one save behind (e.g. app killed between the two writes).
+- Restore / Start Empty first copy the damaged data (`car_run_cases_damaged`) and the previous backup (`car_run_cases_backup_before_recovery`); they abort if copying fails.
+- Legacy array storage and the versioned envelope both load.
 
-## Not verified / blockers
-- A fresh dependency installation could not be completed in this runtime because requests to the npm registry failed with `EAI_AGAIN`; a new Expo bundle was therefore not produced here.
-- The Android APK has not been built in this session.
-- Android runtime and opening the generated workbook in Excel on a phone remain unverified.
-- On 5 December 2026, an earlier GitHub integration attempt returned HTTP 403 while creating a repair branch. This was resolved on 6 December 2026: branch `qa/sell-ready-clean-export` and draft PR [#2](https://github.com/aslamsheik877-lang/car-run-2027/pull/2) were created successfully. This work has not changed `main`.
+## Excel export
+- Monthly workbook built from app records: Remaining and Payment Status formulas (blank rows guarded), summary in O–P, centered cells, freeze pane at row 4, formats enforced, overpayment gives Remaining 0 / Paid, negative legacy values clamped to 0, invalid-date records excluded with a notice.
 
-## Current branch work (6 December 2026)
-- The company Excel import button, file-picker handler, and template-linking code have been removed.
-- The selected-month workbook is generated directly from saved app records.
-- Exported data and summary cells are center-aligned; Remaining and Payment Status formulas guard blank rows to avoid visible `#VALUE!` errors.
-- The requested SASCO station-photo banner remains, without the round logo.
-- These changes are on branch `qa/sell-ready-clean-export` in draft PR [#2](https://github.com/aslamsheik877-lang/car-run-2027/pull/2). The main branch is unchanged.
-- Source read-back confirms the code changes. A fresh EAS build, Android runtime test, and opening the exported workbook in Excel on a phone are still pending.
+## Checks actually executed on this ZIP (6 December 2026)
+- `npm test` (`tests/run-tests.mjs`, in-memory fake storage, no real data): 33 checks, all passed. They cover first run, legacy migration, read failure, corrupt/null/non-list data, missing main with backup, save, add, update, delete, delete-last, restart, stale-backup healing, main write failure, backup write failure, backup write+remove failure, restore, Start Empty, abort when the damaged copy cannot be saved, and the Excel workbook checks above.
+- JSON parse of `package.json`, `app.json`, `eas.json`, `package-lock.json`: passed; versions all 1.5.3; lockfile root dependencies equal `package.json`.
+- `npm ci --dry-run`: no errors. `expo install --check`: up to date (ran with the local version map because Expo's servers were unreachable).
+- `expo export --platform android`: succeeded (612 modules, banner asset included). This is also the syntax check for `App.js`, because it contains JSX and plain `node --check` cannot parse it.
+
+## Not verified
+- Not run on a device or emulator (real AsyncStorage, queued write ordering inside React, recovery button UI, alert wording on screen).
+- Generated workbook not opened in Excel or LibreOffice; formulas not recalculated by a spreadsheet engine.
+- No EAS build was run, so there is no APK.
+- GitHub state is not verified.

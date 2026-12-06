@@ -1,18 +1,16 @@
-
 {
   "expo": {
     "name": "Car Run Management",
     "slug": "car-run-2027",
     "owner": "aslamsheik877s-team",
-    "version": "1.5.2",
+    "version": "1.5.3",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "android": {
       "package": "com.aslam026s.carrun2027"
     },
     "plugins": [
-      "expo-sharing",
-      "expo-document-picker"
+      "expo-sharing"
     ],
     "extra": {
       "eas": {
