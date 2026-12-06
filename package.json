@@ -1,6 +1,6 @@
 {
   "name": "car-run-management",
-  "version": "1.5.3",
+  "version": "1.5.5",
   "main": "expo/AppEntry.js",
   "private": true,
   "dependencies": {

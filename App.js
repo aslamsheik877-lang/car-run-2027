@@ -7,6 +7,7 @@ import * as Sharing from "expo-sharing";
 
 import {
   SafeAreaView,
+  BackHandler,
   View,
   Text,
   TextInput,
@@ -469,6 +470,22 @@ const SectionHeading = ({ title, action, onAction }) => (
   </View>
 );
 
+const FORM_FIELDS = ["date", "station", "plate", "letters", "shortage", "paid", "report", "notes", "supervisor", "emId"];
+
+// Single place that turns a saved case into form text, so "edit" and "unsaved changes" always agree.
+const formFromCase = (item) => ({
+  date: item.date,
+  station: item.station || "",
+  plate: item.plate || "",
+  letters: item.letters || "",
+  shortage: String(item.shortage),
+  paid: String(item.paid),
+  report: item.report || "",
+  notes: item.notes || "",
+  supervisor: item.supervisor || "",
+  emId: item.emId || ""
+});
+
 /* ------------------------------ main app ------------------------------ */
 
 export default function App() {
@@ -606,16 +623,76 @@ export default function App() {
 
   const updateField = (key, value) => setForm(previous => ({ ...previous, [key]: value }));
 
-  const goToTab = (nextTab) => {
-    if (nextTab === "Add Case") {
-      if (!editingId) setForm({ ...emptyForm });
-      setAdditionalDetailsExpanded(false);
-    } else if (editingId) {
-      setEditingId(null);
-      setForm({ ...emptyForm });
+  // The form has unsaved changes when it differs from what it was opened with
+  // (an empty form for a new case, the saved record for an edit).
+  const editingRecord = editingId ? cases.find(item => item.id === editingId) : null;
+  const formBaseline = editingRecord ? formFromCase(editingRecord) : emptyForm;
+  const hasUnsavedChanges = tab === "Add Case" && FORM_FIELDS.some(key => form[key] !== formBaseline[key]);
+
+  const resetFormState = () => {
+    setEditingId(null);
+    setForm({ ...emptyForm });
+    setAdditionalDetailsExpanded(false);
+  };
+
+  // Runs onLeave straight away when nothing was changed; otherwise asks first.
+  // discardPromptOpen stops repeated Back presses from stacking several prompts.
+  const discardPromptOpen = useRef(false);
+  const confirmDiscard = (onLeave) => {
+    if (!hasUnsavedChanges) {
+      onLeave();
+      return;
     }
+    if (discardPromptOpen.current) return;
+    discardPromptOpen.current = true;
+    Alert.alert(
+      "Discard changes?",
+      "You have unsaved changes on this case. If you leave now they will be lost.",
+      [
+        { text: "Keep Editing", style: "cancel", onPress: () => { discardPromptOpen.current = false; } },
+        { text: "Discard", style: "destructive", onPress: () => { discardPromptOpen.current = false; onLeave(); } }
+      ],
+      { cancelable: true, onDismiss: () => { discardPromptOpen.current = false; } }
+    );
+  };
+
+  const leaveForm = (nextTab) => confirmDiscard(() => {
+    resetFormState();
+    setTab(nextTab);
+  });
+
+  const goToTab = (nextTab) => {
+    if (nextTab === tab) return; // tapping the active tab must not wipe the open form
+    if (tab === "Add Case") {
+      leaveForm(nextTab);
+      return;
+    }
+    if (nextTab === "Add Case") resetFormState();
     setTab(nextTab);
   };
+
+  const cancelForm = () => leaveForm("Cases");
+
+  // Android system Back navigates through app screens instead of exiting immediately.
+  // The handler always reads the latest state through a ref, so the single listener below
+  // is registered once and removed on unmount (no stale state, no duplicate listeners).
+  const hardwareBackRef = useRef(() => false);
+  hardwareBackRef.current = () => {
+    if (tab === "Add Case") {
+      leaveForm(editingId ? "Cases" : "Dashboard");
+      return true;
+    }
+    if (tab === "Cases") {
+      setTab("Dashboard");
+      return true;
+    }
+    // At the Dashboard, keep Android's default behaviour (exit the app).
+    return false;
+  };
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => hardwareBackRef.current());
+    return () => subscription.remove();
+  }, []);
 
   const saveCase = () => {
     if (!storageReady) {
@@ -688,18 +765,7 @@ export default function App() {
   };
 
   const editCase = (item) => {
-    setForm({
-      date: item.date,
-      station: item.station || "",
-      plate: item.plate || "",
-      letters: item.letters || "",
-      shortage: String(item.shortage),
-      paid: String(item.paid),
-      report: item.report || "",
-      notes: item.notes || "",
-      supervisor: item.supervisor || "",
-      emId: item.emId || ""
-    });
+    setForm(formFromCase(item));
     setEditingId(item.id);
     setAdditionalDetailsExpanded(Boolean(item.supervisor || item.emId || item.notes));
     setTab("Add Case");
@@ -964,7 +1030,7 @@ export default function App() {
                     <Text style={styles.deleteButtonText}>DELETE CASE</Text>
                   </TouchableOpacity>
                 ) : null}
-                <TouchableOpacity style={styles.cancelButton} onPress={() => { setEditingId(null); setForm({ ...emptyForm }); setAdditionalDetailsExpanded(false); setTab("Cases"); }}>
+                <TouchableOpacity style={styles.cancelButton} onPress={cancelForm}>
                   <Text style={styles.cancelButtonText}>CANCEL</Text>
                 </TouchableOpacity>
               </View>
