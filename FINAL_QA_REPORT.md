@@ -28,3 +28,11 @@
 - The Android APK has not been built in this session.
 - Android runtime and opening the generated workbook in Excel on a phone remain unverified.
 - The connected GitHub account can read the repository and reports push permission, but the GitHub integration rejected creation of a safe repair branch with HTTP 403 (`Resource not accessible by integration`). The repository's `main` branch remains the older v1.0.0 code; it was not overwritten.
+
+## Current branch work (6 December 2026)
+- The company Excel import button, file-picker handler, and template-linking code have been removed.
+- The selected-month workbook is generated directly from saved app records.
+- Exported data and summary cells are center-aligned; Remaining and Payment Status formulas guard blank rows to avoid visible `#VALUE!` errors.
+- The requested SASCO station-photo banner remains, without the round logo.
+- These changes are on branch `qa/sell-ready-clean-export` in draft PR [#2](https://github.com/aslamsheik877-lang/car-run-2027/pull/2). The main branch is unchanged.
+- Source read-back confirms the code changes. A fresh EAS build, Android runtime test, and opening the exported workbook in Excel on a phone are still pending.
