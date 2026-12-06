@@ -386,6 +386,8 @@ export default function App() {
   const [tab, setTab] = useState("Dashboard");
   const [cases, setCases] = useState([]);
   const [storageReady, setStorageReady] = useState(false);
+  const [storageLoadError, setStorageLoadError] = useState(false);
+  const [storageRetry, setStorageRetry] = useState(0);
   const [editingId, setEditingId] = useState(null);
   const [search, setSearch] = useState("");
   const [busyAction, setBusyAction] = useState("");
@@ -416,7 +418,8 @@ export default function App() {
       try {
         saved = await AsyncStorage.getItem(STORAGE_KEY);
       } catch (error) {
-        Alert.alert("Storage Error", "Saved records could not be read. Please restart the app.");
+        setStorageLoadError(true);
+        Alert.alert("Storage Error", "Saved records could not be read. Your existing data is protected. Tap Retry to try again.");
         return;
       }
 
@@ -435,10 +438,11 @@ export default function App() {
         Alert.alert("Storage Error", "Saved records were damaged. A backup copy was kept.");
       }
 
+      setStorageLoadError(false);
       setStorageReady(true);
     };
     loadSavedData();
-  }, []);
+  }, [storageRetry]);
 
   useEffect(() => {
     if (!storageReady) return;
@@ -472,6 +476,10 @@ export default function App() {
   };
 
   const saveCase = () => {
+    if (!storageReady) {
+      Alert.alert("Storage not ready", "Saved data has not loaded. Retry storage before adding or changing records.");
+      return;
+    }
     if (!form.station.trim() || !form.plate.trim() || !form.shortage.trim()) {
       Alert.alert("Missing information", "Please enter Station, Plate Number and Shortage Amount.");
       return;
@@ -516,6 +524,10 @@ export default function App() {
   };
 
   const deleteCase = () => {
+    if (!storageReady) {
+      Alert.alert("Storage not ready", "Saved data has not loaded. Retry storage before deleting records.");
+      return;
+    }
     if (!editingId) return;
     Alert.alert("Delete case", `Delete Case #${editingId}? This cannot be undone.`, [
       { text: "Cancel", style: "cancel" },
@@ -554,6 +566,10 @@ export default function App() {
   /* ------------------------------ monthly export ------------------------------ */
 
   const exportMonthlyExcel = async () => {
+    if (!storageReady) {
+      Alert.alert("Storage not ready", "Saved data has not loaded. Retry storage before exporting to avoid an incomplete report.");
+      return;
+    }
     if (busyAction) return;
     setBusyAction("monthly-export");
     try {
@@ -653,6 +669,15 @@ export default function App() {
       </View>
 
       <View style={styles.screenArea}>
+        {storageLoadError && (
+          <View style={{ marginHorizontal: 16, marginTop: 12, padding: 14, borderRadius: 12, backgroundColor: "#FFF0D8", borderWidth: 1, borderColor: "#E8B65A" }}>
+            <Text style={{ color: "#744B08", fontWeight: "800", marginBottom: 5 }}>Saved data could not be loaded</Text>
+            <Text style={{ color: "#744B08", marginBottom: 10 }}>No records will be saved, deleted or exported until storage loads successfully. Your existing data will not be overwritten.</Text>
+            <TouchableOpacity onPress={() => setStorageRetry(value => value + 1)} style={{ alignSelf: "flex-start", backgroundColor: "#744B08", paddingHorizontal: 16, paddingVertical: 9, borderRadius: 8 }}>
+              <Text style={{ color: "#FFFFFF", fontWeight: "800" }}>RETRY STORAGE</Text>
+            </TouchableOpacity>
+          </View>
+        )}
         {tab === "Dashboard" && (
           <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
             <View style={styles.dashboardTitleRow}>
