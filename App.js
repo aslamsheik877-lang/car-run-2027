@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as XLSX from "xlsx-js-style";
 import JSZip from "jszip";
@@ -26,6 +26,8 @@ const STORAGE_SCHEMA_VERSION = 3;
 // Stable local workspace id. Future sign-in can map this field to an authenticated supervisor id.
 const LOCAL_PROFILE_ID = "local-supervisor";
 const BACKUP_KEY = "car_run_cases_backup";
+const DAMAGED_KEY = "car_run_cases_damaged";
+const BACKUP_KEEP_KEY = "car_run_cases_backup_before_recovery";
 const APP_YEAR = "2027";
 
 const MONTH_NAMES = [
@@ -119,6 +121,92 @@ const normalizeSavedCase = (item, index) => {
     supervisor: String(item?.supervisor ?? ""),
     emId: String(item?.emId ?? "")
   };
+};
+
+// Strict parser: throws unless the stored value is a record array or a { records: [...] } envelope.
+const parseStoredRecords = (raw) => {
+  const parsed = JSON.parse(raw);
+  const list = Array.isArray(parsed) ? parsed : parsed?.records;
+  if (!Array.isArray(list)) throw new Error("Invalid stored record format");
+  return list.map(normalizeSavedCase);
+};
+
+// ---- storage engine (pure, storage object injected so it can be tested without a device) ----
+const buildStoragePayload = (records) => JSON.stringify({
+  schemaVersion: STORAGE_SCHEMA_VERSION,
+  workspaceId: LOCAL_PROFILE_ID,
+  savedAt: new Date().toISOString(),
+  records: records.map(item => ({ ...item, ownerId: item.ownerId || LOCAL_PROFILE_ID }))
+});
+
+// Writes the main key first. The backup mirrors the same payload only after the main write succeeded,
+// so the backup is never newer than the data. If the backup cannot be refreshed, the old (now stale)
+// backup is removed so it can never be restored later and silently drop newer records.
+const refreshBackup = async (storage, payload) => {
+  try {
+    await storage.setItem(BACKUP_KEY, payload);
+    return true;
+  } catch (error) {
+    try { await storage.removeItem(BACKUP_KEY); } catch (removeError) { /* restore dialog still shows the backup time */ }
+    return false;
+  }
+};
+
+const persistRecords = async (storage, records) => {
+  const payload = buildStoragePayload(records);
+  try {
+    await storage.setItem(STORAGE_KEY, payload);
+  } catch (error) {
+    return { saved: false, backup: false };
+  }
+  return { saved: true, backup: await refreshBackup(storage, payload) };
+};
+
+// Never returns an empty list for unreadable or damaged data, so callers cannot overwrite it by accident.
+const loadStoredRecords = async (storage) => {
+  let saved = null;
+  try {
+    saved = await storage.getItem(STORAGE_KEY);
+  } catch (error) {
+    return { status: "read-error" };
+  }
+  if (!saved) {
+    // Main data missing but a backup holds records: do not start empty (the next save would erase the backup).
+    try {
+      const backup = await storage.getItem(BACKUP_KEY);
+      if (backup && parseStoredRecords(backup).length > 0) return { status: "damaged", reason: "missing" };
+    } catch (error) { /* an unreadable or invalid backup does not block a first run */ }
+    return { status: "empty", records: [] };
+  }
+  let records;
+  try {
+    records = parseStoredRecords(saved);
+  } catch (error) {
+    try { await storage.setItem(DAMAGED_KEY, saved); } catch (copyError) { /* original stays untouched */ }
+    return { status: "damaged" };
+  }
+  // Heals a backup left one save behind (for example after an app kill between the two writes).
+  await refreshBackup(storage, saved);
+  return { status: "ok", records };
+};
+
+const preserveRecoveryCopies = async (storage) => {
+  const raw = await storage.getItem(STORAGE_KEY);
+  if (raw) await storage.setItem(DAMAGED_KEY, raw);
+  const backup = await storage.getItem(BACKUP_KEY);
+  if (backup) await storage.setItem(BACKUP_KEEP_KEY, backup);
+};
+
+const readSavedAt = (raw) => {
+  const match = /"savedAt"\s*:\s*"([^"]+)"/.exec(String(raw || ""));
+  return match ? match[1] : "";
+};
+
+const describeBackup = (backupRaw, currentRaw) => {
+  const records = parseStoredRecords(backupRaw);
+  const savedAt = readSavedAt(backupRaw);
+  const currentSavedAt = readSavedAt(currentRaw);
+  return { count: records.length, savedAt, olderThanCurrent: Boolean(savedAt && currentSavedAt && savedAt < currentSavedAt) };
 };
 
 const nextCaseId = (items) => items.reduce(
@@ -259,6 +347,7 @@ const createFreshMonthlyWorkbook = (monthIndex, records) => {
   const monthRecords = records
     .filter(item => isValidIsoDate(item.date) && item.date.startsWith(`${APP_YEAR}-`) && Number(item.date.slice(5, 7)) === monthIndex + 1)
     .map(normalizeSavedCase)
+    .map(item => ({ ...item, shortage: Math.max(0, item.shortage), paid: Math.max(0, item.paid) }))
     .sort((a, b) => a.date.localeCompare(b.date) || a.id - b.id);
   const rows = [
     [`CAR RUN REPORT - ${APP_YEAR} - ${month}`], [],
@@ -388,6 +477,7 @@ export default function App() {
   const [storageReady, setStorageReady] = useState(false);
   const [storageLoadError, setStorageLoadError] = useState(false);
   const [storageRetry, setStorageRetry] = useState(0);
+  const [storageIssue, setStorageIssue] = useState(null);
   const [editingId, setEditingId] = useState(null);
   const [search, setSearch] = useState("");
   const [busyAction, setBusyAction] = useState("");
@@ -413,45 +503,97 @@ export default function App() {
   const [form, setForm] = useState(emptyForm);
 
   useEffect(() => {
+    let cancelled = false;
     const loadSavedData = async () => {
-      let saved = null;
-      try {
-        saved = await AsyncStorage.getItem(STORAGE_KEY);
-      } catch (error) {
+      const result = await loadStoredRecords(AsyncStorage);
+      if (cancelled) return;
+      if (result.status === "read-error") {
+        setStorageIssue("read");
         setStorageLoadError(true);
         Alert.alert("Storage Error", "Saved records could not be read. Your existing data is protected. Tap Retry to try again.");
         return;
       }
-
-      try {
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          // Migrate legacy array storage and accept the versioned local-first record envelope.
-          const legacyRecords = Array.isArray(parsed) ? parsed : (parsed?.records || []);
-          if (Array.isArray(legacyRecords)) {
-            setCases(legacyRecords.map(normalizeSavedCase));
-            AsyncStorage.setItem(BACKUP_KEY, saved).catch(() => {});
-          }
-        }
-      } catch (error) {
-        try { await AsyncStorage.setItem(BACKUP_KEY, saved); } catch (backupError) { /* preserve best effort */ }
-        Alert.alert("Storage Error", "Saved records were damaged. A backup copy was kept.");
+      if (result.status === "damaged") {
+        setStorageIssue("damaged");
+        setStorageLoadError(true);
+        Alert.alert("Storage Error", "Saved records are damaged. They were NOT overwritten and a copy was kept. Retry, restore the last backup, or start empty.");
+        return;
       }
-
+      setCases(result.records);
+      setStorageIssue(null);
       setStorageLoadError(false);
       setStorageReady(true);
     };
     loadSavedData();
+    return () => { cancelled = true; };
   }, [storageRetry]);
 
+  const preserveDamagedCopy = async () => {
+    try {
+      await preserveRecoveryCopies(AsyncStorage);
+      return true;
+    } catch (error) {
+      Alert.alert("Storage Error", "The damaged data could not be preserved, so nothing was changed. Tap Retry to try again.");
+      return false;
+    }
+  };
+
+  const finishRecovery = (records) => {
+    setCases(records);
+    setStorageIssue(null);
+    setStorageLoadError(false);
+    setStorageReady(true);
+  };
+
+  const restoreBackup = async () => {
+    let records;
+    let info;
+    try {
+      const backup = await AsyncStorage.getItem(BACKUP_KEY);
+      if (!backup) throw new Error("No backup");
+      let current = null;
+      try { current = await AsyncStorage.getItem(STORAGE_KEY); } catch (readError) { current = null; }
+      records = parseStoredRecords(backup);
+      info = describeBackup(backup, current);
+    } catch (error) {
+      Alert.alert("No usable backup", "There is no valid backup to restore. Nothing was changed.");
+      return;
+    }
+    const when = info.savedAt ? new Date(info.savedAt).toLocaleString() : "an unknown time";
+    const warning = info.olderThanCurrent ? " WARNING: the damaged data is newer than this backup, so recent records may be missing." : " Records added after the backup time will be missing.";
+    Alert.alert("Restore last backup", `Restore ${info.count} record(s) from the backup saved ${when}?${warning} The damaged data and the previous backup are kept as separate copies.`, [
+      { text: "Cancel", style: "cancel" },
+      { text: "Restore", onPress: async () => { if (await preserveDamagedCopy()) finishRecovery(records); } }
+    ]);
+  };
+
+  const startEmpty = () => {
+    Alert.alert("Start with empty records", "The damaged data is kept as a separate copy, but the app will start with no records. Continue?", [
+      { text: "Cancel", style: "cancel" },
+      { text: "Start empty", style: "destructive", onPress: async () => { if (await preserveDamagedCopy()) finishRecovery([]); } }
+    ]);
+  };
+
+  // Every change to the records (add, update, delete, restore) is written here, strictly in order,
+  // so a slow earlier write can never overwrite a newer one. The backup is refreshed after each saved write.
+  const writeQueue = useRef(Promise.resolve());
+  const backupWarned = useRef(false);
   useEffect(() => {
     if (!storageReady) return;
-    AsyncStorage.setItem(STORAGE_KEY, JSON.stringify({
-      schemaVersion: STORAGE_SCHEMA_VERSION,
-      workspaceId: LOCAL_PROFILE_ID,
-      records: cases.map(item => ({ ...item, ownerId: item.ownerId || LOCAL_PROFILE_ID }))
-    }))
-      .catch(() => Alert.alert("Storage Error", "Records could not be saved."));
+    const snapshot = cases;
+    writeQueue.current = writeQueue.current.then(async () => {
+      const result = await persistRecords(AsyncStorage, snapshot);
+      if (!result.saved) {
+        Alert.alert("Storage Error", "Records could not be saved.");
+      } else if (!result.backup) {
+        if (!backupWarned.current) {
+          backupWarned.current = true;
+          Alert.alert("Backup not updated", "Your records were saved, but the safety backup could not be refreshed. The old backup was removed so it cannot restore outdated data.");
+        }
+      } else {
+        backupWarned.current = false;
+      }
+    });
   }, [cases, storageReady]);
 
   const shortage = numberValue(form.shortage);
@@ -591,6 +733,7 @@ export default function App() {
       await FileSystem.writeAsStringAsync(fileUri, base64, {
         encoding: FileSystem.EncodingType.Base64
       });
+      const skippedRecords = cases.filter(item => !isValidIsoDate(item.date)).length;
       if (await Sharing.isAvailableAsync()) {
         await Sharing.shareAsync(fileUri, {
           mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -598,6 +741,9 @@ export default function App() {
         });
       } else {
         Alert.alert("Monthly report ready", `Saved ${fileName} at ${fileUri}`);
+      }
+      if (skippedRecords > 0) {
+        Alert.alert("Some records not exported", `${skippedRecords} stored record(s) have an invalid date and cannot be placed in any month, so they are not in this report.`);
       }
     } catch (error) {
       Alert.alert("Monthly Export Error", String(error?.message || error));
@@ -672,10 +818,20 @@ export default function App() {
         {storageLoadError && (
           <View style={{ marginHorizontal: 16, marginTop: 12, padding: 14, borderRadius: 12, backgroundColor: "#FFF0D8", borderWidth: 1, borderColor: "#E8B65A" }}>
             <Text style={{ color: "#744B08", fontWeight: "800", marginBottom: 5 }}>Saved data could not be loaded</Text>
-            <Text style={{ color: "#744B08", marginBottom: 10 }}>No records will be saved, deleted or exported until storage loads successfully. Your existing data will not be overwritten.</Text>
+            <Text style={{ color: "#744B08", marginBottom: 10 }}>{storageIssue === "damaged" ? "Stored records are damaged. Nothing will be saved, deleted or exported until you retry, restore the last backup or start empty. Your stored data has not been overwritten." : "No records will be saved, deleted or exported until storage loads successfully. Your existing data will not be overwritten."}</Text>
             <TouchableOpacity onPress={() => setStorageRetry(value => value + 1)} style={{ alignSelf: "flex-start", backgroundColor: "#744B08", paddingHorizontal: 16, paddingVertical: 9, borderRadius: 8 }}>
               <Text style={{ color: "#FFFFFF", fontWeight: "800" }}>RETRY STORAGE</Text>
             </TouchableOpacity>
+            {storageIssue === "damaged" && (
+              <View style={{ flexDirection: "row", flexWrap: "wrap", marginTop: 8 }}>
+                <TouchableOpacity onPress={restoreBackup} style={{ backgroundColor: "#744B08", paddingHorizontal: 16, paddingVertical: 9, borderRadius: 8, marginRight: 8, marginTop: 4 }}>
+                  <Text style={{ color: "#FFFFFF", fontWeight: "800" }}>RESTORE BACKUP</Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={startEmpty} style={{ backgroundColor: "#8A2F2F", paddingHorizontal: 16, paddingVertical: 9, borderRadius: 8, marginTop: 4 }}>
+                  <Text style={{ color: "#FFFFFF", fontWeight: "800" }}>START EMPTY</Text>
+                </TouchableOpacity>
+              </View>
+            )}
           </View>
         )}
         {tab === "Dashboard" && (
@@ -914,7 +1070,6 @@ const styles = StyleSheet.create({
   actionDivider: { height: 27, width: 1, backgroundColor: "rgba(255,255,255,0.5)", marginHorizontal: 14 },
   actionLabel: { color: "#FFFFFF", fontSize: 13, fontWeight: "900", flex: 1, letterSpacing: 0.25 },
   actionArrow: { color: "#FFFFFF", fontSize: 28, fontWeight: "400", marginLeft: 8, marginTop: -2 },
-  templateHint: { color: COLORS.muted, fontSize: 9, textAlign: "center", marginBottom: 1 },
   monthExportWrap: { paddingTop: 2, paddingBottom: 2 },
   monthExportHint: { color: COLORS.muted, fontSize: 11, fontWeight: "700", marginTop: 3, marginBottom: 8 },
   monthExportTitle: { color: COLORS.deep2, fontSize: 9, fontWeight: "900", letterSpacing: 0.7, marginBottom: 6 },
