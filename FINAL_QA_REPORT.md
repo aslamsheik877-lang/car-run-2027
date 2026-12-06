@@ -27,7 +27,7 @@
 - A fresh dependency installation could not be completed in this runtime because requests to the npm registry failed with `EAI_AGAIN`; a new Expo bundle was therefore not produced here.
 - The Android APK has not been built in this session.
 - Android runtime and opening the generated workbook in Excel on a phone remain unverified.
-- The connected GitHub account can read the repository and reports push permission, but the GitHub integration rejected creation of a safe repair branch with HTTP 403 (`Resource not accessible by integration`). The repository's `main` branch remains the older v1.0.0 code; it was not overwritten.
+- On 5 December 2026, an earlier GitHub integration attempt returned HTTP 403 while creating a repair branch. This was resolved on 6 December 2026: branch `qa/sell-ready-clean-export` and draft PR [#2](https://github.com/aslamsheik877-lang/car-run-2027/pull/2) were created successfully. This work has not changed `main`.
 
 ## Current branch work (6 December 2026)
 - The company Excel import button, file-picker handler, and template-linking code have been removed.
